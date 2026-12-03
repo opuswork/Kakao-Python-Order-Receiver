@@ -9,6 +9,7 @@ import os
 import re
 import time
 import uuid
+from urllib.parse import urlsplit
 
 import httpx
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
@@ -332,6 +333,12 @@ async def receive(request: Request, background: BackgroundTasks):
         raise HTTPException(400, 'Invalid Kakao skill payload') from None
     user_request = body.userRequest
     url = photo.image_url(user_request.utterance, user_request.params)
+    # Host only: the callback path carries a one-time token.
+    try:
+        callback_host = urlsplit(user_request.callbackUrl or '').hostname
+    except ValueError:
+        callback_host = 'invalid'
+    logger.info('skill_request kind=%s callback_host=%s', 'photo' if url else 'text', callback_host or 'none')
     if url:
         if not photo.configured():
             return reply(NOT_ORDER_REPLY)
