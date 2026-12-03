@@ -418,6 +418,14 @@ def test_order_photo_without_a_readable_quantity_asks_for_text(api, reader):
     assert main.NOT_ORDER_REPLY not in text
 
 
+def test_two_recipient_note_shows_the_reading_and_the_reason(api, reader):
+    reader.return_value = ('2099-11-10\n1급진간장 1.8L 1박스\n받는분: 갑 010-1111-1111\n'
+                           '1급진간장 1.8L 1박스\n받는분: 을 010-2222-2222')
+    say(PHOTO)
+    text, _ = say('결과 확인')
+    assert text.startswith('사진에서 읽은 주문:\n2099-11-10') and '반복' in text and main.PHOTO_SPLIT in text
+
+
 def test_photo_is_read_without_the_catalog_when_it_fails(api, reader):
     api.catalog.side_effect = httpx.ConnectError('down')
     say(PHOTO)

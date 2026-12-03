@@ -41,7 +41,8 @@ WORK_SECONDS = 120  # Careful photo reading can take ~30 s or more.
 DEFERRED_TTL = 600
 PHOTO_READING = '사진 속 주문을 읽고 있어요. 30초쯤 뒤에 [결과 확인]을 눌러 주세요.'
 PHOTO_INCOMPLETE = '상품과 수량을 확실히 읽지 못했습니다. 위 내용을 고쳐서 주문을 글로 보내 주세요.\n' + dialog.EXAMPLE
-PHOTO_UNSURE ='(? 는 읽지 못한 글자입니다. 틀린 곳이 있으면 확정하지 말고 주문 내용을 글로 다시 보내 주세요.)\n'
+PHOTO_SPLIT = '받는 곳이 여러 곳이면 한 곳씩 나눠서 주문을 글로 보내 주세요.'
+PHOTO_UNSURE = '(? 는 읽지 못한 글자입니다. 틀린 곳이 있으면 확정하지 말고 주문 내용을 글로 다시 보내 주세요.)\n'
 CHECKING = '확인하고 있어요. 잠시 뒤 [결과 확인]을 눌러 주세요.'
 STILL_WORKING = '아직 확인하고 있어요. 잠시 뒤 [결과 확인]을 다시 눌러 주세요.'
 deferred = {}  # owner -> (started_at, task), per server instance
@@ -240,8 +241,10 @@ async def process_photo(url, owner):
         return reply(PHOTO_FAILED)
     try:
         result = await process_text(text, owner)
-    except OrderError:
-        return reply(PHOTO_FAILED)
+    except OrderError as exc:
+        # Read, but not a valid single order (e.g. two recipients on one note): show what was read and why.
+        logger.info('photo_unparsed reason=%s', exc)
+        return reply(f'사진에서 읽은 주문:\n{text}\n\n{exc}\n{PHOTO_SPLIT}')
     outputs = result['template']['outputs']
     if outputs[0]['simpleText']['text'] == NOT_ORDER_REPLY:
         # The photo was an order but no product with a quantity could be read from it.
