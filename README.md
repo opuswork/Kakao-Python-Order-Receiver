@@ -78,7 +78,7 @@ FastAPI / Python 3.12. 카카오톡 채널 챗봇 스킬로 들어온 간장 주
 환경변수는 `.env.example` 참고. 이 저장소는 공개 저장소이므로 실제 값은 Vercel 환경변수에만 넣습니다.
 
 1. 수신 DB에서 `schema.sql`을 실행합니다(세션·기본 주문자 테이블이 추가됨). 자동 마이그레이션은 없습니다.
-2. Vercel 환경변수: `KAKAO_SKILL_SECRET`, `SANC_API_BASE_URL=https://be-aosm.onrender.com`,
+2. Vercel 환경변수: `KAKAO_SKILL_SECRET`, `SANC_API_BASE_URL=https://order.sanc.soy`,
    `SANC_LOGIN_ID`/`SANC_LOGIN_PW`(관리자 자동화 계정), `RECEIVER_DATABASE_URL`, `DRY_RUN`.
    - `DRY_RUN=true`여도 상품·회원·중앙·거래처 조회에는 관리자 로그인이 필요합니다.
    - 로그인으로 받은 JWT는 `kakao_receiver_auth`에 저장해 재사용합니다. 만료 6시간 전부터
@@ -93,7 +93,7 @@ FastAPI / Python 3.12. 카카오톡 채널 챗봇 스킬로 들어온 간장 주
 5. main 브랜치가 Vercel Production, dev 브랜치는 Preview로 배포됩니다.
 
 서버 처리 제한은 3.5초입니다(카카오 응답 제한 5초). 조회가 필요한 단계에서만 백엔드에 연결합니다.
-Render 백엔드가 잠들어 있으면 첫 응답이 늦어 시간 초과가 날 수 있습니다.
+백엔드 응답이 늦으면 시간 초과가 날 수 있습니다.
 
 ## 로컬 실행과 검증
 

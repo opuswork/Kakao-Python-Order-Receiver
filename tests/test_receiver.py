@@ -107,7 +107,7 @@ def test_live_mode_requires_database(monkeypatch, api):
 
 
 def test_error_reply_names_the_cause(api):
-    request = httpx.Request('GET', 'https://be-aosm.onrender.com/api/stock-inventory')
+    request = httpx.Request('GET', 'https://order.sanc.soy/api/stock-inventory')
     api.catalog.side_effect = httpx.HTTPStatusError('denied', request=request,
                                                     response=httpx.Response(401, request=request))
     text, _ = say(ORDER)
@@ -543,7 +543,7 @@ def test_admin_token_gives_admin_id(monkeypatch):
     monkeypatch.setenv('SANC_API_TOKEN', f'h.{claims}.s')
     api = Backend()
     asyncio.run(api.login(None))
-    assert api.admin_id == 284 and api.base == 'https://be-aosm.onrender.com'
+    assert api.admin_id == 284 and api.base == 'https://order.sanc.soy'
 
 
 def jwt(**payload):
@@ -552,7 +552,7 @@ def jwt(**payload):
 
 
 def answer(path, status, data):
-    return httpx.Response(status, json=data, request=httpx.Request('POST', 'https://be-aosm.onrender.com' + path))
+    return httpx.Response(status, json=data, request=httpx.Request('POST', 'https://order.sanc.soy' + path))
 
 
 @pytest.fixture
@@ -607,7 +607,7 @@ def test_expired_cached_token_logs_in_again(account):
 
 def test_rejected_token_is_forgotten(api):
     asyncio.run(main.memory.save_token('stale'))
-    request = httpx.Request('GET', 'https://be-aosm.onrender.com/api/stock-inventory')
+    request = httpx.Request('GET', 'https://order.sanc.soy/api/stock-inventory')
     api.catalog.side_effect = httpx.HTTPStatusError('401', request=request, response=httpx.Response(401, request=request))
     text, _ = say(ORDER)
     assert '401 /api/stock-inventory' in text and asyncio.run(main.memory.token()) is None

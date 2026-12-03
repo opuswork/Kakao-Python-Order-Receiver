@@ -23,7 +23,7 @@ def claims(token):
 
 class Backend:
     def __init__(self):
-        self.base = os.getenv('SANC_API_BASE_URL', 'https://be-aosm.onrender.com').rstrip('/')
+        self.base = os.getenv('SANC_API_BASE_URL', 'https://order.sanc.soy').rstrip('/')
         if not self.base.startswith('https://'):
             raise ValueError('SANC_API_BASE_URL must use HTTPS')
         self.admin_id = None
