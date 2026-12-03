@@ -228,7 +228,9 @@ async def process_photo(url, owner):
     except asyncio.CancelledError:
         raise
     except Exception as exc:
-        logger.error('photo_failure code=%s', type(exc).__name__)
+        # Claude API errors carry a short reason (bad request, billing, ...) and no secrets or image data.
+        detail = getattr(exc, 'message', '') if isinstance(exc, photo.anthropic.APIStatusError) else ''
+        logger.error('photo_failure code=%s %s', type(exc).__name__, str(detail)[:300])
         return reply(PHOTO_FAILED)
     if text == photo.NOT_ORDER:
         return reply(NOT_ORDER_REPLY)
