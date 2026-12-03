@@ -111,10 +111,12 @@ def row_reply(row):
     if status == 'draft':
         if row.get('fresh') is False:
             return reply('확인 시간이 만료되었습니다. 취소 후 주문 내용을 다시 보내 주세요.',
-                         [('주문 취소', '주문 취소')])
+                         [('주문 취소', '취소')])
         mode = '[테스트 모드] 확정해도 주문앱에는 보내지 않습니다.\n' if dry_run() else ''
         return reply(mode + '아래 내용을 확인하고 주문 확정을 눌러 주세요. 아직 접수되지 않았습니다.\n' + row['preview'],
-                     [('주문 확정', '주문 확정'), ('취소', '주문 취소')])
+                     # The live channel answers '주문 확정'/'주문 취소' itself before the chatbot sees them,
+                     # so the buttons send words without '주문'.
+                     [('주문 확정', '확정'), ('취소', '취소')])
     if status == 'cancelled':
         return reply('주문 초안이 취소되었습니다. 다시 주문 내용을 입력할 수 있습니다.')
     if status == 'rejected':
@@ -292,11 +294,11 @@ async def process_text(text, owner):
     cmd = re.fullmatch(r'(확정|취소|조회) ([0-9a-f]{32})', text)  # Buttons sent before IDs were hidden.
     if cmd:
         return await confirm(st, owner, *cmd.groups())
-    if text in ('주문 확정', '결과 확인'):
+    if text in ('확정', '주문 확정', '결과 확인'):
         latest = await st.latest(owner)
         if not latest:
             return row_reply(None)
-        return await confirm(st, owner, '확정' if text == '주문 확정' else '조회', latest['id'])
+        return await confirm(st, owner, '조회' if text == '결과 확인' else '확정', latest['id'])
     if text in ('주문자 변경', '내 정보 삭제'):
         await st.clear_profile(owner)
         await st.clear_session(owner)

@@ -222,7 +222,7 @@ def test_asks_only_missing_fields_then_previews(api):
     assert choices == ['택배', '배달']
     text, choices = say('택배')
     assert '[테스트 모드]' in text and '신규 회원' in text and '150,000원' in text
-    assert choices == ['주문 확정', '주문 취소']
+    assert choices == ['확정', '취소']
     text, _ = say(choices[0])
     assert '주문앱에는 보내지 않았습니다' in text and api.create.await_count == 0
 
@@ -264,7 +264,7 @@ def test_unknown_partner_asks_for_recipient(api):
     text, choices = say('배달')
     assert '배달 시간' in text
     text, choices = say('오전 10시')
-    assert '김철수' in text and choices[0] == '주문 확정'
+    assert '김철수' in text and choices[0] == '확정'
 
 
 def test_recipient_in_the_order_is_kept_when_the_company_is_asked(api):
