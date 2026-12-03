@@ -181,7 +181,7 @@ def test_product_matching_rules():
     assert [p['code'] for p in match_products(CATALOG, {'name': '진간장 360ml', 'unit': '박스'})] == ['C']
     assert {p['code'] for p in match_products(CATALOG, {'name': '간장 360ml', 'unit': '박스'})} == {'C', 'D'}
     assert match_products(CATALOG, {'name': '1급진간장 1.8L', 'unit': '병'}) == []
-    assert match_products(CATALOG, {'name': '명절 선물세트 1호', 'unit': '박스'}) == []
+    assert [p['code'] for p in match_products(CATALOG, {'name': '명절 선물세트 1호', 'unit': '박스'})] == ['E']
 
 
 def test_catalog_names_with_bare_units_and_tong():

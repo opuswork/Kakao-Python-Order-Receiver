@@ -43,11 +43,10 @@ def match_products(catalog, item):
 
     The unit must equal the product's (박스)/(개)… annotation; there is no box↔ea conversion.
     통 accepts either; the preview shows the product's real unit before confirmation.
-    선물세트 needs a 인사장 and stays in the app.
     """
     wanted = norm(item['name'])
     rows = [p for p in catalog if p.get('productName') and p.get('openStock') is not False
-            and p.get('category') != '선물세트' and unit_fits(p, item['unit'])]
+            and unit_fits(p, item['unit'])]
     exact = [p for p in rows if norm(p['productName']) == wanted]
     found = exact or ([p for p in rows if wanted in norm(p['productName'])] if len(wanted) >= 2 else [])
     names = {}

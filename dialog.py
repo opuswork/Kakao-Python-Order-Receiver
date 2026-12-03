@@ -188,8 +188,7 @@ async def next_question(s, ctx):
             label = f"{raw['name']} {raw['qty']}{raw['unit']}"
             if not found:
                 s['raw_items'].pop(0)
-                return ask(s, 'items', f"'{label}' 상품을 찾지 못했습니다. 상품명과 단위를 확인해 다시 입력해 주세요.\n"
-                                       '(선물세트는 인사장이 필요해 앱에서 주문해 주세요.)')
+                return ask(s, 'items', f"'{label}' 상품을 찾지 못했습니다. 상품명과 단위를 확인해 다시 입력해 주세요.")
             if len(found) > 1:
                 options = found[:MAX_CHOICES]
                 listing, choices = numbered(options, lambda p: p['productName'].strip())
