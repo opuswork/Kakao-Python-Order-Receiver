@@ -267,6 +267,16 @@ def test_unknown_partner_asks_for_recipient(api):
     assert '김철수' in text and choices[0] == '주문 확정'
 
 
+def test_recipient_in_the_order_is_kept_when_the_company_is_asked(api):
+    text, _ = say('2099-11-10, 진간장 360ml 2박스, 남부, 이용식 010-2778-1400\n'
+                  '받는분: 김철수 010-3333-4444\n주소: 부산 해운대구 1')
+    assert '받는 곳' in text
+    text, choices = say('청운초등학교')  # A 거래처 with another recipient (함은숙).
+    assert choices == ['택배', '배달']
+    text, _ = say('택배')
+    assert '김철수 010-3333-4444' in text and '함은숙' not in text
+
+
 def test_cancel_words_clear_session(api):
     say(ORDER)
     text, _ = say('취소')

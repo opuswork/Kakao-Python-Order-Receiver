@@ -108,8 +108,11 @@ async def answer(s, text, ctx):
             s['church_query'] = text
     elif step == 'company':
         s['company'] = clean(text) or fail('받는 곳(업체) 이름을 입력해 주세요.')
-        for key in ('recipient', 'recipient_checked', 'recipient_manual'):
-            s.pop(key, None)
+        r = s.get('recipient') or {}
+        # A full recipient written in the order (or read from its photo) wins over the 거래처 record.
+        if not (r.get('name') and r.get('phone') and r.get('address')):
+            for key in ('recipient', 'recipient_checked', 'recipient_manual'):
+                s.pop(key, None)
     elif step == 'receiver_choice':
         partner = pick(s, text)
         if partner:
