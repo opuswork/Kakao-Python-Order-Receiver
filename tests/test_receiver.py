@@ -40,6 +40,7 @@ def environment(monkeypatch):
     monkeypatch.setenv('DRY_RUN', 'true')
     monkeypatch.delenv('RECEIVER_DATABASE_URL', raising=False)
     monkeypatch.delenv('ANTHROPIC_API_KEY', raising=False)
+    main.lookups.clear()
     monkeypatch.setattr(main, 'memory', MemoryStore())
 
 
@@ -281,6 +282,64 @@ def test_cancel_words_clear_session(api):
 def test_non_order_messages_point_to_the_store(api, text):
     reply_text, choices = say(text)
     assert reply_text == main.NOT_ORDER_REPLY and not choices and api.catalog.await_count == 0
+
+
+class CallbackHttp:
+    """Stands in for client(): records callback posts."""
+    posted = []
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+    async def aclose(self):
+        pass
+
+    async def post(self, url, json, timeout):
+        CallbackHttp.posted.append((url, json))
+        return httpx.Response(200, request=httpx.Request('POST', url))
+
+
+CALLBACK = 'https://bot-api.kakao.com/callback/abc'
+
+
+def say_with_callback(text, owner='u1'):
+    r = CLIENT.post('/kakao/order', headers=HEADERS, json={'userRequest': {
+        'utterance': text, 'user': {'id': owner}, 'callbackUrl': CALLBACK}})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_fast_reply_with_callback_answers_directly(api, monkeypatch):
+    CallbackHttp.posted = []
+    monkeypatch.setattr(main, 'client', CallbackHttp)
+    data = say_with_callback(ORDER)
+    assert 'useCallback' not in data and '매장' in data['template']['outputs'][0]['simpleText']['text']
+    assert CallbackHttp.posted == []
+
+
+def test_slow_reply_goes_to_the_callback(api, monkeypatch):
+    CallbackHttp.posted = []
+    monkeypatch.setattr(main, 'client', CallbackHttp)
+    monkeypatch.setattr(main, 'FAST_REPLY_SECONDS', 0.05)
+
+    async def slow_catalog(*args):
+        await asyncio.sleep(0.2)
+        return CATALOG
+
+    api.catalog.side_effect = slow_catalog
+    data = say_with_callback(ORDER)
+    assert data['useCallback'] is True
+    url, result = CallbackHttp.posted[0]
+    assert url == CALLBACK and '매장' in result['template']['outputs'][0]['simpleText']['text']
+
+
+def test_catalog_and_churches_are_cached(api):
+    complete_new_orderer()
+    complete_new_orderer('u2')
+    assert api.catalog.await_count == 1 and api.churches.await_count == 1
 
 
 def test_vercel_and_pip_install_the_same_packages():

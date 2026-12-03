@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import re
+import time
 import uuid
 
 import httpx
@@ -27,6 +28,10 @@ memory = MemoryStore()
 NOT_ORDER_REPLY = '장유매장으로 문의하세요'
 PHOTO_FAILED = '사진 속 주문을 읽지 못했습니다. 주문 내용을 글로 보내 주시거나 장유매장으로 문의하세요.'
 CALLBACK_HOSTS = ('kakao.com',)
+FAST_REPLY_SECONDS = 3.0
+TIMEOUT_REPLY = '처리 시간이 초과되었습니다. 확정 중이었다면 같은 확정 버튼으로 결과를 확인해 주세요. 새 주문으로 다시 입력하지 마세요.'
+LOOKUP_TTL = 300  # Catalog and church lists change rarely; refetching them each message is too slow.
+lookups = {}  # name -> (fetched_at, rows), per server instance
 
 
 class User(BaseModel):
@@ -126,14 +131,25 @@ class Context:
             self.headers = await self.api.login(self.http, self.cache)
         return self.headers
 
+    async def cached(self, name, fetch):
+        hit = lookups.get(name)
+        if hit and time.monotonic() - hit[0] < LOOKUP_TTL:
+            return hit[1]
+        rows = await fetch()
+        lookups[name] = (time.monotonic(), rows)
+        return rows
+
     async def catalog(self):
+        return await self.cached('catalog', lambda: self.fetch_catalog())
+
+    async def fetch_catalog(self):
         return await self.api.catalog(self.http, await self.auth())
 
     async def members(self, name):
         return await self.api.members(self.http, await self.auth(), name)
 
     async def churches(self):
-        return await self.api.churches(self.http)
+        return await self.cached('churches', lambda: self.api.churches(self.http))
 
     async def partners(self, q):
         return await self.api.partners(self.http, await self.auth(), q)
@@ -329,14 +345,47 @@ async def receive(request: Request, background: BackgroundTasks):
                 return await process_photo(url, user_request.user.id)
         except TimeoutError:
             return reply(PHOTO_FAILED)
+    callback = user_request.callbackUrl
+    if callback and photo.allowed(callback, CALLBACK_HOSTS):
+        # Backend lookups can exceed Kakao's 5 s limit. Answer within 3 s if possible; otherwise say
+        # "checking" now and post the real answer to the callback URL. The task is never cancelled
+        # early, so an order POST that is under way is not cut off.
+        task = asyncio.create_task(answer(body))
+        done, _ = await asyncio.wait({task}, timeout=FAST_REPLY_SECONDS)
+        if task in done:
+            return task.result()
+        background.add_task(answer_later, task, callback)
+        return {'version': '2.0', 'useCallback': True, 'data': {'text': '확인하고 있어요. 잠시만 기다려 주세요.'}}
     try:
         # This bounds in-process work; cold start/network time is additional.
         async with asyncio.timeout(3.5):
-            return await process(body)
+            return await answer(body)
+    except TimeoutError:
+        return reply(TIMEOUT_REPLY)
+
+
+async def answer_later(task, callback_url):
+    try:
+        async with asyncio.timeout(50):
+            result = await task
+    except TimeoutError:
+        result = reply(TIMEOUT_REPLY)
+    except Exception as exc:
+        logger.error('receiver_failure code=%s', error_code(exc))
+        result = reply(TIMEOUT_REPLY)
+    try:
+        async with client() as http:
+            (await http.post(callback_url, json=result, timeout=5)).raise_for_status()
+    except Exception as exc:
+        logger.error('callback_failure code=%s', error_code(exc))
+
+
+async def answer(body):
+    """process() with every failure turned into a chat reply (timeouts are left to the caller)."""
+    try:
+        return await process(body)
     except OrderError as exc:
         return reply(str(exc))
-    except TimeoutError:
-        return reply('처리 시간이 초과되었습니다. 확정 중이었다면 같은 확정 버튼으로 결과를 확인해 주세요. 새 주문으로 다시 입력하지 마세요.')
     except Exception as exc:
         # Do not log access tokens, customer addresses, request bodies or database URLs.
         code = error_code(exc)
