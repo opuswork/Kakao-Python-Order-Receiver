@@ -41,6 +41,7 @@ def environment(monkeypatch):
     monkeypatch.delenv('RECEIVER_DATABASE_URL', raising=False)
     monkeypatch.delenv('ANTHROPIC_API_KEY', raising=False)
     main.lookups.clear()
+    main.deferred.clear()
     monkeypatch.setattr(main, 'memory', MemoryStore())
 
 
@@ -392,20 +393,58 @@ def test_unreadable_image_bytes_raise_photo_error():
 
 
 def test_photo_order_enters_the_text_flow(api, reader):
-    text, choices = say(PHOTO)
+    assert say(PHOTO) == (main.PHOTO_READING, ['결과 확인'])
+    text, choices = say('결과 확인')
     assert text.startswith('사진에서 읽은 주문:\n2099-11-10') and '매장' in text
     assert choices == ['남부', '중부', '서부']
     reader.assert_awaited_once_with(PHOTO)
+    text, _ = say('중부')  # The order continues as a normal chat order.
+    assert '주문자' in text or '010' in text
 
 
 def test_photo_that_is_not_an_order(api, reader):
     reader.return_value = main.photo.NOT_ORDER
-    assert say(PHOTO) == (main.NOT_ORDER_REPLY, [])
+    say(PHOTO)
+    assert say('결과 확인') == (main.NOT_ORDER_REPLY, [])
 
 
 def test_unreadable_photo(api, reader):
     reader.side_effect = main.photo.PhotoError('x')
-    assert say(PHOTO) == (main.PHOTO_FAILED, [])
+    say(PHOTO)
+    assert say('결과 확인') == (main.PHOTO_FAILED, [])
+
+
+def test_result_is_shown_once_then_check_means_order_status(api, reader):
+    say(PHOTO)
+    say('결과 확인')
+    text, _ = say('결과 확인')
+    assert '진행 중인 주문이 없습니다' in text
+
+
+def test_photo_still_being_read(api, reader, monkeypatch):
+    # A task that is still running (as on Vercel, where reading takes ~10 s) answers "still working".
+    class Running:
+        def done(self):
+            return False
+
+    monkeypatch.setattr(main, 'wait_briefly', AsyncMock())
+    main.deferred['u1'] = (main.time.monotonic(), Running())
+    assert say('결과 확인') == (main.STILL_WORKING, ['결과 확인'])
+    assert say('1급진간장 1.8L 10박스') == (main.STILL_WORKING, ['결과 확인'])
+    assert 'u1' in main.deferred
+
+
+def test_slow_text_step_without_callback_is_fetched_with_check(api, monkeypatch):
+    monkeypatch.setattr(main, 'FAST_REPLY_SECONDS', 0.05)
+
+    async def slow_catalog(*args):
+        await asyncio.sleep(0.2)
+        return CATALOG
+
+    api.catalog.side_effect = slow_catalog
+    assert say(ORDER) == (main.CHECKING, ['결과 확인'])
+    text, choices = say('결과 확인')
+    assert '매장' in text and choices == ['남부', '중부', '서부']
 
 
 def test_photo_with_callback_answers_later(api, reader, monkeypatch):

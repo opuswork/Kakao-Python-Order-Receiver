@@ -33,6 +33,16 @@ FAST_REPLY_SECONDS = 3.0
 TIMEOUT_REPLY = '처리 시간이 초과되었습니다. 확정 중이었다면 같은 확정 버튼으로 결과를 확인해 주세요. 새 주문으로 다시 입력하지 마세요.'
 LOOKUP_TTL = 300  # Catalog and church lists change rarely; refetching them each message is too slow.
 lookups = {}  # name -> (fetched_at, rows), per server instance
+# Without a Kakao callback URL, slow work (photo reading, slow backend steps) keeps running after the reply
+# and the user fetches the answer with the [결과 확인] button.
+CHECK = '결과 확인'
+CHECK_BUTTON = [(CHECK, CHECK)]
+WORK_SECONDS = 50
+DEFERRED_TTL = 600
+PHOTO_READING = '사진 속 주문을 읽고 있어요. 10초쯤 뒤에 [결과 확인]을 눌러 주세요.'
+CHECKING = '확인하고 있어요. 잠시 뒤 [결과 확인]을 눌러 주세요.'
+STILL_WORKING = '아직 확인하고 있어요. 잠시 뒤 [결과 확인]을 다시 눌러 주세요.'
+deferred = {}  # owner -> (started_at, task), per server instance
 
 
 class User(BaseModel):
@@ -339,36 +349,88 @@ async def receive(request: Request, background: BackgroundTasks):
     except ValueError:
         callback_host = 'invalid'
     logger.info('skill_request kind=%s callback_host=%s', 'photo' if url else 'text', callback_host or 'none')
+    owner = user_request.user.id
+    prune_deferred()
+    if owner in deferred:
+        started, task = deferred[owner]
+        if user_request.utterance.strip() == CHECK:
+            return await deferred_result(owner, task)
+        if not task.done():
+            # One message at a time: a second one would race the first over the same order in progress.
+            return reply(STILL_WORKING, CHECK_BUTTON)
+        deferred.pop(owner)  # An unread answer is superseded by the new message.
+    callback = user_request.callbackUrl
+    if not (callback and photo.allowed(callback, CALLBACK_HOSTS)):
+        callback = None
     if url:
         if not photo.configured():
             return reply(NOT_ORDER_REPLY)
-        callback = user_request.callbackUrl
-        if callback and photo.allowed(callback, CALLBACK_HOSTS):
+        if callback:
             # Reading a photo takes longer than Kakao's 5 s limit: answer now, post the result later.
-            background.add_task(answer_photo_later, url, user_request.user.id, callback)
+            background.add_task(answer_photo_later, url, owner, callback)
             return {'version': '2.0', 'useCallback': True, 'data': {'text': '사진 속 주문을 읽고 있어요. 잠시만 기다려 주세요.'}}
-        try:
-            async with asyncio.timeout(3.5):
-                return await process_photo(url, user_request.user.id)
-        except TimeoutError:
-            return reply(PHOTO_FAILED)
-    callback = user_request.callbackUrl
-    if callback and photo.allowed(callback, CALLBACK_HOSTS):
-        # Backend lookups can exceed Kakao's 5 s limit. Answer within 3 s if possible; otherwise say
-        # "checking" now and post the real answer to the callback URL. The task is never cancelled
-        # early, so an order POST that is under way is not cut off.
-        task = asyncio.create_task(answer(body))
+        defer(owner, asyncio.create_task(bounded(process_photo(url, owner), PHOTO_FAILED)), background)
+        return reply(PHOTO_READING, CHECK_BUTTON)
+    if not callback:
+        # No callback URL (the live channel sends none): answer within 3 s if possible, otherwise keep
+        # working and let the user fetch the answer with [결과 확인]. The task is never cancelled early.
+        task = asyncio.create_task(bounded(answer(body), TIMEOUT_REPLY))
         done, _ = await asyncio.wait({task}, timeout=FAST_REPLY_SECONDS)
         if task in done:
             return task.result()
-        background.add_task(answer_later, task, callback)
-        return {'version': '2.0', 'useCallback': True, 'data': {'text': '확인하고 있어요. 잠시만 기다려 주세요.'}}
+        defer(owner, task, background)
+        return reply(CHECKING, CHECK_BUTTON)
+    # Backend lookups can exceed Kakao's 5 s limit. Answer within 3 s if possible; otherwise say
+    # "checking" now and post the real answer to the callback URL. The task is never cancelled
+    # early, so an order POST that is under way is not cut off.
+    task = asyncio.create_task(answer(body))
+    done, _ = await asyncio.wait({task}, timeout=FAST_REPLY_SECONDS)
+    if task in done:
+        return task.result()
+    background.add_task(answer_later, task, callback)
+    return {'version': '2.0', 'useCallback': True, 'data': {'text': '확인하고 있어요. 잠시만 기다려 주세요.'}}
+
+
+async def bounded(work, fallback):
+    """Background work that always ends, within WORK_SECONDS, in a chat reply."""
     try:
-        # This bounds in-process work; cold start/network time is additional.
-        async with asyncio.timeout(3.5):
-            return await answer(body)
-    except TimeoutError:
-        return reply(TIMEOUT_REPLY)
+        async with asyncio.timeout(WORK_SECONDS):
+            return await work
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        logger.error('deferred_failure code=%s', error_code(exc))
+        return reply(fallback)
+
+
+def defer(owner, task, background):
+    deferred[owner] = (time.monotonic(), task)
+    # Awaiting the task in a background task keeps the serverless function alive until it finishes.
+    background.add_task(finish_deferred, task)
+
+
+async def finish_deferred(task):
+    await asyncio.wait({task})
+
+
+async def deferred_result(owner, task):
+    if not task.done():
+        await wait_briefly(task)
+        if not task.done():
+            return reply(STILL_WORKING, CHECK_BUTTON)
+    deferred.pop(owner, None)
+    return reply(TIMEOUT_REPLY) if task.cancelled() else task.result()
+
+
+async def wait_briefly(task):
+    await asyncio.wait({task}, timeout=FAST_REPLY_SECONDS)
+
+
+def prune_deferred():
+    now = time.monotonic()
+    for owner, (started, task) in list(deferred.items()):
+        if task.done() and now - started > DEFERRED_TTL:
+            del deferred[owner]
 
 
 async def answer_later(task, callback_url):
