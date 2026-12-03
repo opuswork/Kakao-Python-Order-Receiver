@@ -283,6 +283,17 @@ def test_non_order_messages_point_to_the_store(api, text):
     assert reply_text == main.NOT_ORDER_REPLY and not choices and api.catalog.await_count == 0
 
 
+def test_vercel_and_pip_install_the_same_packages():
+    # Vercel installs from pyproject.toml; a package only in requirements.txt crashes production on import.
+    import pathlib
+    import tomllib
+    root = pathlib.Path(__file__).resolve().parent.parent
+    project = tomllib.loads((root / 'pyproject.toml').read_text(encoding='utf-8'))['project']['dependencies']
+    pinned = [line.strip() for line in (root / 'requirements.txt').read_text(encoding='utf-8').splitlines()
+              if line.strip() and not line.startswith('#')]
+    assert sorted(project) == sorted(pinned)
+
+
 # ---------------------------------------------------------------- handwritten order photos
 
 PHOTO = 'http://dn.kakaocdn.net/dn/abc/order.jpg'
