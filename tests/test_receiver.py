@@ -410,6 +410,14 @@ def test_unreadable_letters_are_flagged(api, reader):
     assert main.PHOTO_UNSURE.strip() in text
 
 
+def test_order_photo_without_a_readable_quantity_asks_for_text(api, reader):
+    reader.return_value = '생명물간장 860mL 15?\n주소: 전남 무안군 삼향읍'
+    say(PHOTO)
+    text, _ = say('결과 확인')
+    assert text.startswith('사진에서 읽은 주문:\n생명물간장') and main.PHOTO_INCOMPLETE in text
+    assert main.NOT_ORDER_REPLY not in text
+
+
 def test_photo_is_read_without_the_catalog_when_it_fails(api, reader):
     api.catalog.side_effect = httpx.ConnectError('down')
     say(PHOTO)
