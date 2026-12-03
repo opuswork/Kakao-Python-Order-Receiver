@@ -95,7 +95,10 @@ async def transcribe(url):
     """Order text read from the photo, or NOT_ORDER."""
     data = shrink(await download(url))
     media_type = 'image/jpeg'
-    client = anthropic.AsyncAnthropic(max_retries=1)
+    # A key that is not scoped to a workspace needs the workspace named on every request.
+    workspace = os.getenv('ANTHROPIC_WORKSPACE_ID', '').strip()
+    client = anthropic.AsyncAnthropic(max_retries=1,
+                                      default_headers={'anthropic-workspace-id': workspace} if workspace else None)
     try:
         response = await client.beta.messages.create(
             model=MODEL,
