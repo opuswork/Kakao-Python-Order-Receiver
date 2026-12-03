@@ -10,10 +10,11 @@ import re
 import uuid
 
 import httpx
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
 
 import dialog
+import photo
 from backend import Backend, ConfigError, client
 from contract import build_order
 from orders import KST, OrderError, extract
@@ -23,7 +24,9 @@ app = FastAPI(title='Kakao Order Receiver', docs_url=None, redoc_url=None, opena
 logger = logging.getLogger('receiver')
 store = Store()
 memory = MemoryStore()
-NOT_ORDER_REPLY = '전화문의 요망'
+NOT_ORDER_REPLY = '장유매장으로 문의하세요'
+PHOTO_FAILED = '사진 속 주문을 읽지 못했습니다. 주문 내용을 글로 보내 주시거나 장유매장으로 문의하세요.'
+CALLBACK_HOSTS = ('kakao.com',)
 
 
 class User(BaseModel):
@@ -33,6 +36,8 @@ class User(BaseModel):
 class UserRequest(BaseModel):
     utterance: str = Field(min_length=1, max_length=4000)
     user: User
+    params: dict = Field(default_factory=dict)  # params.media = {type: image, url} for photos.
+    callbackUrl: str | None = None  # Present when the block has callback enabled (1 minute to answer).
 
 
 class SkillRequest(BaseModel):
@@ -186,8 +191,47 @@ async def confirm(st, owner, action, identifier):
 
 
 async def process(body):
-    text = body.userRequest.utterance.strip()
-    owner = body.userRequest.user.id
+    return await process_text(body.userRequest.utterance.strip(), body.userRequest.user.id)
+
+
+async def process_photo(url, owner):
+    """Handwritten order photo -> order text -> the same order flow (preview + 주문 확정 button)."""
+    try:
+        text = await photo.transcribe(url)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        logger.error('photo_failure code=%s', type(exc).__name__)
+        return reply(PHOTO_FAILED)
+    if text == photo.NOT_ORDER:
+        return reply(NOT_ORDER_REPLY)
+    if len(text) > 4000:
+        return reply(PHOTO_FAILED)
+    try:
+        result = await process_text(text, owner)
+    except OrderError:
+        return reply(PHOTO_FAILED)
+    outputs = result['template']['outputs']
+    outputs[0]['simpleText']['text'] = f"사진에서 읽은 주문:\n{text}\n\n" + outputs[0]['simpleText']['text']
+    return result
+
+
+async def answer_photo_later(url, owner, callback_url):
+    """Runs after the useCallback reply; posts the real answer to Kakao's callback URL."""
+    try:
+        async with asyncio.timeout(50):
+            result = await process_photo(url, owner)
+    except Exception as exc:
+        logger.error('photo_failure code=%s', error_code(exc))
+        result = reply(PHOTO_FAILED)
+    try:
+        async with client() as http:
+            (await http.post(callback_url, json=result, timeout=5)).raise_for_status()
+    except Exception as exc:
+        logger.error('callback_failure code=%s', error_code(exc))
+
+
+async def process_text(text, owner):
     if text == '연결확인':
         return reply('카카오 → Python 서버 연결 성공.\n모드: ' + ('테스트(주문 저장 안 함)' if dry_run() else '실제 주문'))
     if text == '내 연결코드':
@@ -255,7 +299,7 @@ async def process(body):
 
 
 @app.post('/kakao/order')
-async def receive(request: Request):
+async def receive(request: Request, background: BackgroundTasks):
     authorize(request)
     try:
         # Count actual streamed bytes, including requests without Content-Length.
@@ -270,6 +314,21 @@ async def receive(request: Request):
         raise
     except Exception:
         raise HTTPException(400, 'Invalid Kakao skill payload') from None
+    user_request = body.userRequest
+    url = photo.image_url(user_request.utterance, user_request.params)
+    if url:
+        if not photo.configured():
+            return reply(NOT_ORDER_REPLY)
+        callback = user_request.callbackUrl
+        if callback and photo.allowed(callback, CALLBACK_HOSTS):
+            # Reading a photo takes longer than Kakao's 5 s limit: answer now, post the result later.
+            background.add_task(answer_photo_later, url, user_request.user.id, callback)
+            return {'version': '2.0', 'useCallback': True, 'data': {'text': '사진 속 주문을 읽고 있어요. 잠시만 기다려 주세요.'}}
+        try:
+            async with asyncio.timeout(3.5):
+                return await process_photo(url, user_request.user.id)
+        except TimeoutError:
+            return reply(PHOTO_FAILED)
     try:
         # This bounds in-process work; cold start/network time is additional.
         async with asyncio.timeout(3.5):

@@ -39,6 +39,7 @@ def environment(monkeypatch):
     monkeypatch.setenv('KAKAO_SKILL_SECRET', SECRET)
     monkeypatch.setenv('DRY_RUN', 'true')
     monkeypatch.delenv('RECEIVER_DATABASE_URL', raising=False)
+    monkeypatch.delenv('ANTHROPIC_API_KEY', raising=False)
     monkeypatch.setattr(main, 'memory', MemoryStore())
 
 
@@ -118,7 +119,7 @@ def test_error_reply_names_the_cause(api):
 
 def test_greeting_does_not_start_an_order(api):
     text, _ = say('안녕하세요')
-    assert text == '전화문의 요망' and api.catalog.await_count == 0
+    assert text == main.NOT_ORDER_REPLY and api.catalog.await_count == 0
 
 
 # ---------------------------------------------------------------- extraction
@@ -269,7 +270,7 @@ def test_cancel_words_clear_session(api):
     text, _ = say('취소')
     assert '취소했습니다' in text
     text, _ = say('중부')
-    assert text == '전화문의 요망'
+    assert text == main.NOT_ORDER_REPLY
 
 
 @pytest.mark.parametrize('text', [
@@ -277,9 +278,80 @@ def test_cancel_words_clear_session(api):
     '지난번 주문 배송 언제 오나요?',
     'http://dn.kakaocdn.net/dn/abc/img.jpg',
 ])
-def test_non_order_messages_ask_for_phone_call(api, text):
+def test_non_order_messages_point_to_the_store(api, text):
     reply_text, choices = say(text)
-    assert reply_text == '전화문의 요망' and not choices and api.catalog.await_count == 0
+    assert reply_text == main.NOT_ORDER_REPLY and not choices and api.catalog.await_count == 0
+
+
+# ---------------------------------------------------------------- handwritten order photos
+
+PHOTO = 'http://dn.kakaocdn.net/dn/abc/order.jpg'
+
+
+@pytest.fixture
+def reader(monkeypatch):
+    monkeypatch.setenv('ANTHROPIC_API_KEY', 'test')
+    read = AsyncMock(return_value='2099-11-10\n1급진간장 1.8L 10박스\n청운초등학교')
+    monkeypatch.setattr(main.photo, 'transcribe', read)
+    return read
+
+
+def test_image_url_detection():
+    assert main.photo.image_url(PHOTO, {}) == PHOTO
+    assert main.photo.image_url('사진', {'media': {'type': 'image', 'url': 'https://talk.kakaocdn.net/a.jpg'}}) \
+        == 'https://talk.kakaocdn.net/a.jpg'
+    assert main.photo.image_url('http://evil.example/kakaocdn.net.jpg', {}) is None
+    assert main.photo.image_url('1급진간장 1.8L 10박스', {}) is None
+
+
+def test_photo_order_enters_the_text_flow(api, reader):
+    text, choices = say(PHOTO)
+    assert text.startswith('사진에서 읽은 주문:\n2099-11-10') and '매장' in text
+    assert choices == ['남부', '중부', '서부']
+    reader.assert_awaited_once_with(PHOTO)
+
+
+def test_photo_that_is_not_an_order(api, reader):
+    reader.return_value = main.photo.NOT_ORDER
+    assert say(PHOTO) == (main.NOT_ORDER_REPLY, [])
+
+
+def test_unreadable_photo(api, reader):
+    reader.side_effect = main.photo.PhotoError('x')
+    assert say(PHOTO) == (main.PHOTO_FAILED, [])
+
+
+def test_photo_with_callback_answers_later(api, reader, monkeypatch):
+    posted = []
+
+    class Http:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def aclose(self):
+            pass
+
+        async def post(self, url, json, timeout):
+            posted.append((url, json))
+            return httpx.Response(200, request=httpx.Request('POST', url))
+
+    monkeypatch.setattr(main, 'client', Http)
+    callback = 'https://bot-api.kakao.com/callback/abc'
+    r = CLIENT.post('/kakao/order', headers=HEADERS, json={'userRequest': {
+        'utterance': '사진', 'user': {'id': 'u1'}, 'callbackUrl': callback,
+        'params': {'media': {'type': 'image', 'url': PHOTO}}}})
+    assert r.json()['useCallback'] is True
+    assert posted[0][0] == callback
+    assert posted[0][1]['template']['outputs'][0]['simpleText']['text'].startswith('사진에서 읽은 주문:')
+
+
+def test_foreign_callback_url_is_ignored(api, reader):
+    r = CLIENT.post('/kakao/order', headers=HEADERS, json={'userRequest': {
+        'utterance': PHOTO, 'user': {'id': 'u1'}, 'callbackUrl': 'https://evil.example/cb'}})
+    assert 'useCallback' not in r.json()
 
 
 def test_new_full_order_replaces_session(api):
