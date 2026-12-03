@@ -23,6 +23,7 @@ app = FastAPI(title='Kakao Order Receiver', docs_url=None, redoc_url=None, opena
 logger = logging.getLogger('receiver')
 store = Store()
 memory = MemoryStore()
+NOT_ORDER_REPLY = '전화문의 요망'
 
 
 class User(BaseModel):
@@ -225,8 +226,8 @@ async def process(body):
         problem = ''
         if s is None:
             if not dialog.is_order_like(found):
-                return reply('주문 내용을 보내 주세요. 날짜, 상품과 수량, 받는 곳을 쉼표나 줄바꿈으로 나눠 적으면 됩니다.\n'
-                             + dialog.EXAMPLE)
+                # Receipts, inquiries, photos and other non-order messages: staff handle them by phone.
+                return reply(NOT_ORDER_REPLY)
             s = dialog.new_state(found)
         else:
             try:

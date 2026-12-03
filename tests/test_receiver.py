@@ -118,7 +118,7 @@ def test_error_reply_names_the_cause(api):
 
 def test_greeting_does_not_start_an_order(api):
     text, _ = say('안녕하세요')
-    assert '주문 내용을 보내 주세요' in text and api.catalog.await_count == 0
+    assert text == '전화문의 요망' and api.catalog.await_count == 0
 
 
 # ---------------------------------------------------------------- extraction
@@ -269,7 +269,17 @@ def test_cancel_words_clear_session(api):
     text, _ = say('취소')
     assert '취소했습니다' in text
     text, _ = say('중부')
-    assert '주문 내용을 보내 주세요' in text
+    assert text == '전화문의 요망'
+
+
+@pytest.mark.parametrize('text', [
+    '영수증 좀 보내주세요',
+    '지난번 주문 배송 언제 오나요?',
+    'http://dn.kakaocdn.net/dn/abc/img.jpg',
+])
+def test_non_order_messages_ask_for_phone_call(api, text):
+    reply_text, choices = say(text)
+    assert reply_text == '전화문의 요망' and not choices and api.catalog.await_count == 0
 
 
 def test_new_full_order_replaces_session(api):
