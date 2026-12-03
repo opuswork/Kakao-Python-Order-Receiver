@@ -1,0 +1,102 @@
+"""Read a photographed handwritten order with Claude and return it as order text for orders.extract()."""
+import base64
+import os
+from urllib.parse import urlsplit
+
+import anthropic
+import httpx
+
+MODEL = 'claude-opus-5-5'
+MAX_BYTES = 5 * 1024 * 1024  # Claude's per-image limit.
+NOT_ORDER = '주문아님'
+IMAGE_HOSTS = ('kakaocdn.net', 'kakao.com')
+SIGNATURES = {b'\xff\xd8\xff': 'image/jpeg', b'\x89PNG': 'image/png', b'GIF8': 'image/gif', b'RIFF': 'image/webp'}
+
+PROMPT = f"""이 사진은 간장 매장에 보내는 손글씨(또는 인쇄) 주문서일 수 있습니다.
+사진에 적힌 주문 내용을 아래 형식의 글로 옮겨 주세요. 사진에 없는 값은 쓰지 말고 추측하지 마세요.
+
+상품 한 줄에 하나: 상품명 용량 수량단위 (예: 1급진간장 1.8L 10박스)
+납품일: 11월 10일
+매장: 남부
+주문자: 이름 010-0000-0000
+중앙: 중앙 이름
+받는 곳 업체 이름은 그대로 한 줄
+받는분: 이름 010-0000-0000
+주소: 주소
+택배 또는 배달
+배달시간: 오전 10시
+
+읽기 어려운 글자는 가장 그럴듯한 글자로 쓰고, 설명이나 인사말은 붙이지 마세요.
+영수증, 사진, 문의 등 주문서가 아니면 {NOT_ORDER} 한 단어만 쓰세요."""
+
+
+class PhotoError(RuntimeError):
+    """The photo could not be read. The message is safe to show to users."""
+
+
+def image_url(utterance, params):
+    """URL of an image the user sent, from params.media or a Kakao CDN link utterance, else None."""
+    media = params.get('media') if isinstance(params, dict) else None
+    candidates = [media.get('url')] if isinstance(media, dict) and media.get('type', 'image') == 'image' else []
+    candidates.append(utterance.strip())
+    for url in candidates:
+        if isinstance(url, str) and allowed(url, IMAGE_HOSTS, schemes=('http', 'https')):
+            return url
+    return None
+
+
+def allowed(url, hosts, schemes=('https',)):
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
+    host = (parts.hostname or '').lower()
+    return parts.scheme in schemes and any(host == h or host.endswith('.' + h) for h in hosts)
+
+
+def configured():
+    return bool(os.getenv('ANTHROPIC_API_KEY'))
+
+
+async def download(url):
+    async with httpx.AsyncClient(timeout=httpx.Timeout(5, connect=2), follow_redirects=True,
+                                 trust_env=False, max_redirects=3) as http:
+        async with http.stream('GET', url) as r:
+            if r.status_code != 200 or not allowed(str(r.url), IMAGE_HOSTS, schemes=('http', 'https')):
+                raise PhotoError('사진을 받지 못했습니다.')
+            data = bytearray()
+            async for chunk in r.aiter_bytes():
+                data.extend(chunk)
+                if len(data) > MAX_BYTES:
+                    raise PhotoError('사진이 너무 큽니다(5MB 이하).')
+    for magic, media_type in SIGNATURES.items():
+        if data.startswith(magic):
+            return bytes(data), media_type
+    raise PhotoError('사진 형식을 읽을 수 없습니다.')
+
+
+async def transcribe(url):
+    """Order text read from the photo, or NOT_ORDER."""
+    data, media_type = await download(url)
+    client = anthropic.AsyncAnthropic(max_retries=1)
+    try:
+        response = await client.beta.messages.create(
+            model=MODEL,
+            max_tokens=2000,
+            output_config={'effort': 'low'},  # Transcription, not reasoning: keep the wait short.
+            betas=['server-side-fallback-2026-07-01'],
+            fallbacks='default',
+            messages=[{'role': 'user', 'content': [
+                {'type': 'image', 'source': {'type': 'base64', 'media_type': media_type,
+                                             'data': base64.standard_b64encode(data).decode()}},
+                {'type': 'text', 'text': PROMPT},
+            ]}],
+        )
+    finally:
+        await client.close()
+    if response.stop_reason in ('refusal', 'max_tokens'):
+        raise PhotoError('사진을 읽지 못했습니다.')
+    text = '\n'.join(b.text for b in response.content if b.type == 'text').strip()
+    if not text:
+        raise PhotoError('사진을 읽지 못했습니다.')
+    return NOT_ORDER if NOT_ORDER in text and len(text) < 20 else text
