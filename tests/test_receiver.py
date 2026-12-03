@@ -397,9 +397,30 @@ def test_photo_order_enters_the_text_flow(api, reader):
     text, choices = say('결과 확인')
     assert text.startswith('사진에서 읽은 주문:\n2099-11-10') and '매장' in text
     assert choices == ['남부', '중부', '서부']
-    reader.assert_awaited_once_with(PHOTO)
+    reader.assert_awaited_once_with(PHOTO, [p['productName'] for p in CATALOG])
+    assert '읽지 못한 글자' not in text
     text, _ = say('중부')  # The order continues as a normal chat order.
     assert '주문자' in text or '010' in text
+
+
+def test_unreadable_letters_are_flagged(api, reader):
+    reader.return_value = '2099-11-10\n1급진간장 1.8L 10박스\n청운초등학교\n주소: 전남 ?안군'
+    say(PHOTO)
+    text, _ = say('결과 확인')
+    assert main.PHOTO_UNSURE.strip() in text
+
+
+def test_photo_is_read_without_the_catalog_when_it_fails(api, reader):
+    api.catalog.side_effect = httpx.ConnectError('down')
+    say(PHOTO)
+    say('결과 확인')
+    reader.assert_awaited_once_with(PHOTO, [])
+
+
+def test_prompt_lists_store_products_without_markers():
+    text = main.photo.prompt(['* 1급진간장 1.8L(박스)', '* 1급진간장 1.8L(박스)', '', '진간장 360mL(박스)'])
+    assert text.endswith('매장 상품 목록:\n1급진간장 1.8L(박스)\n진간장 360mL(박스)')
+    assert main.photo.prompt([]) == main.photo.PROMPT
 
 
 def test_photo_that_is_not_an_order(api, reader):

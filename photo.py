@@ -1,9 +1,8 @@
 """Read a photographed handwritten order with Claude and return it as order text for orders.extract()."""
 import base64
+import io
 import os
 from urllib.parse import urlsplit
-
-import io
 
 import anthropic
 import httpx
@@ -30,7 +29,14 @@ PROMPT = f"""이 사진은 간장 매장에 보내는 손글씨(또는 인쇄) �
 택배 또는 배달
 배달시간: 오전 10시
 
-읽기 어려운 글자는 가장 그럴듯한 글자로 쓰고, 설명이나 인사말은 붙이지 마세요.
+읽는 방법:
+- 상품명은 아래 '매장 상품 목록'에서 손글씨와 맞는 상품을 골라 목록의 이름대로 쓰세요(앞의 * 와 괄호의 단위는 빼고).
+  맞는 상품이 없으면 손글씨 그대로 쓰세요. 수량의 숫자도 한 글자씩 확인하세요.
+- 주소는 실제 한국 행정구역(시·도, 시·군·구, 읍·면·동)과 도로명으로 읽으세요. 손글씨가 실제 지명과 맞는지
+  확인하고, 있을 수 없는 지명을 만들지 마세요.
+- 확실히 읽을 수 없는 글자는 그 자리에 ? 를 쓰세요. 그럴듯한 다른 글자로 바꾸지 마세요.
+- 보내는 사람(보낸이)은 쓰지 마세요.
+- 설명이나 인사말은 붙이지 마세요.
 영수증, 사진, 문의 등 주문서가 아니면 {NOT_ORDER} 한 단어만 쓰세요."""
 
 
@@ -91,8 +97,16 @@ def shrink(data):
     return out.getvalue()
 
 
-async def transcribe(url):
-    """Order text read from the photo, or NOT_ORDER."""
+def prompt(products):
+    """PROMPT plus the store's product names, so handwriting is matched to products that exist."""
+    names = sorted({p.lstrip('* ').strip() for p in products if p and p.strip()})
+    if not names:
+        return PROMPT
+    return PROMPT + '\n\n매장 상품 목록:\n' + '\n'.join(names)
+
+
+async def transcribe(url, products=()):
+    """Order text read from the photo, or NOT_ORDER. products: catalog productName values."""
     data = shrink(await download(url))
     media_type = 'image/jpeg'
     # A key that is not scoped to a workspace needs the workspace named on every request.
@@ -102,14 +116,16 @@ async def transcribe(url):
     try:
         response = await client.beta.messages.create(
             model=MODEL,
-            max_tokens=2000,
-            output_config={'effort': 'low'},  # Transcription, not reasoning: keep the wait short.
+            max_tokens=16000,  # Thinking counts toward this.
+            # Handwritten Korean (place names, product names, digits) misreads at low effort; accuracy
+            # matters more than speed because the user waits behind [결과 확인] anyway.
+            output_config={'effort': 'high'},
             betas=['server-side-fallback-2026-07-01'],
             fallbacks='default',
             messages=[{'role': 'user', 'content': [
                 {'type': 'image', 'source': {'type': 'base64', 'media_type': media_type,
                                              'data': base64.standard_b64encode(data).decode()}},
-                {'type': 'text', 'text': PROMPT},
+                {'type': 'text', 'text': prompt(products)},
             ]}],
         )
     finally:

@@ -37,9 +37,10 @@ lookups = {}  # name -> (fetched_at, rows), per server instance
 # and the user fetches the answer with the [결과 확인] button.
 CHECK = '결과 확인'
 CHECK_BUTTON = [(CHECK, CHECK)]
-WORK_SECONDS = 50
+WORK_SECONDS = 120  # Careful photo reading can take ~30 s or more.
 DEFERRED_TTL = 600
-PHOTO_READING = '사진 속 주문을 읽고 있어요. 10초쯤 뒤에 [결과 확인]을 눌러 주세요.'
+PHOTO_READING = '사진 속 주문을 읽고 있어요. 30초쯤 뒤에 [결과 확인]을 눌러 주세요.'
+PHOTO_UNSURE = '(? 는 읽지 못한 글자입니다. 틀린 곳이 있으면 확정하지 말고 주문 내용을 글로 다시 보내 주세요.)\n'
 CHECKING = '확인하고 있어요. 잠시 뒤 [결과 확인]을 눌러 주세요.'
 STILL_WORKING = '아직 확인하고 있어요. 잠시 뒤 [결과 확인]을 다시 눌러 주세요.'
 deferred = {}  # owner -> (started_at, task), per server instance
@@ -224,7 +225,7 @@ async def process(body):
 async def process_photo(url, owner):
     """Handwritten order photo -> order text -> the same order flow (preview + 주문 확정 button)."""
     try:
-        text = await photo.transcribe(url)
+        text = await photo.transcribe(url, await product_names())
     except asyncio.CancelledError:
         raise
     except Exception as exc:
@@ -241,14 +242,29 @@ async def process_photo(url, owner):
     except OrderError:
         return reply(PHOTO_FAILED)
     outputs = result['template']['outputs']
-    outputs[0]['simpleText']['text'] = f"사진에서 읽은 주문:\n{text}\n\n" + outputs[0]['simpleText']['text']
+    unsure = PHOTO_UNSURE if '?' in text else ''
+    outputs[0]['simpleText']['text'] = f"사진에서 읽은 주문:\n{text}\n{unsure}\n" + outputs[0]['simpleText']['text']
     return result
+
+
+async def product_names():
+    """Catalog product names for the photo reader; reading still works without them."""
+    ctx = None
+    try:
+        ctx = Context(None, dt.datetime.now(KST).date(), storage())
+        return [p['productName'] for p in await ctx.catalog() if p.get('productName')]
+    except Exception as exc:
+        logger.error('photo_catalog_failure code=%s', error_code(exc))
+        return []
+    finally:
+        if ctx is not None:
+            await ctx.close()
 
 
 async def answer_photo_later(url, owner, callback_url):
     """Runs after the useCallback reply; posts the real answer to Kakao's callback URL."""
     try:
-        async with asyncio.timeout(50):
+        async with asyncio.timeout(WORK_SECONDS):  # The callback URL stays valid for 5 minutes.
             result = await process_photo(url, owner)
     except Exception as exc:
         logger.error('photo_failure code=%s', error_code(exc))
