@@ -3,14 +3,18 @@ import base64
 import os
 from urllib.parse import urlsplit
 
+import io
+
 import anthropic
 import httpx
+from PIL import Image, ImageOps
 
 MODEL = 'claude-opus-5-5'
-MAX_BYTES = 5 * 1024 * 1024  # Claude's per-image limit.
+MAX_DOWNLOAD = 20 * 1024 * 1024  # Phone photos are often 5-10 MB; they are shrunk before sending.
+MAX_SIDE = 1568  # Longest side Claude uses without downscaling it again; handwriting stays readable.
 NOT_ORDER = '주문아님'
 IMAGE_HOSTS = ('kakaocdn.net', 'kakao.com')
-SIGNATURES = {b'\xff\xd8\xff': 'image/jpeg', b'\x89PNG': 'image/png', b'GIF8': 'image/gif', b'RIFF': 'image/webp'}
+SIGNATURES = (b'\xff\xd8\xff', b'\x89PNG', b'GIF8', b'RIFF')
 
 PROMPT = f"""이 사진은 간장 매장에 보내는 손글씨(또는 인쇄) 주문서일 수 있습니다.
 사진에 적힌 주문 내용을 아래 형식의 글로 옮겨 주세요. 사진에 없는 값은 쓰지 말고 추측하지 마세요.
@@ -67,17 +71,30 @@ async def download(url):
             data = bytearray()
             async for chunk in r.aiter_bytes():
                 data.extend(chunk)
-                if len(data) > MAX_BYTES:
-                    raise PhotoError('사진이 너무 큽니다(5MB 이하).')
-    for magic, media_type in SIGNATURES.items():
-        if data.startswith(magic):
-            return bytes(data), media_type
-    raise PhotoError('사진 형식을 읽을 수 없습니다.')
+                if len(data) > MAX_DOWNLOAD:
+                    raise PhotoError('사진이 너무 큽니다.')
+    if not data.startswith(SIGNATURES):
+        raise PhotoError('사진 형식을 읽을 수 없습니다.')
+    return bytes(data)
+
+
+def shrink(data):
+    """JPEG no larger than MAX_SIDE on its longest side, turned upright from the EXIF orientation."""
+    try:
+        with Image.open(io.BytesIO(data)) as img:
+            img = ImageOps.exif_transpose(img)
+            img.thumbnail((MAX_SIDE, MAX_SIDE))
+            out = io.BytesIO()
+            img.convert('RGB').save(out, 'JPEG', quality=85)
+    except (OSError, ValueError, Image.DecompressionBombError) as exc:
+        raise PhotoError('사진 형식을 읽을 수 없습니다.') from exc
+    return out.getvalue()
 
 
 async def transcribe(url):
     """Order text read from the photo, or NOT_ORDER."""
-    data, media_type = await download(url)
+    data = shrink(await download(url))
+    media_type = 'image/jpeg'
     client = anthropic.AsyncAnthropic(max_retries=1)
     try:
         response = await client.beta.messages.create(

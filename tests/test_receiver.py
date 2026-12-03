@@ -374,6 +374,23 @@ def test_image_url_detection():
     assert main.photo.image_url('1급진간장 1.8L 10박스', {}) is None
 
 
+def test_large_phone_photo_is_shrunk_to_an_upright_jpeg():
+    import io
+    from PIL import Image
+    big = io.BytesIO()
+    exif = Image.Exif()
+    exif[0x0112] = 6  # Orientation: rotate 90° clockwise to view.
+    Image.new('RGB', (4000, 3000), 'white').save(big, 'PNG', exif=exif)
+    data = main.photo.shrink(big.getvalue())
+    with Image.open(io.BytesIO(data)) as img:
+        assert img.format == 'JPEG' and img.size == (1176, 1568)
+
+
+def test_unreadable_image_bytes_raise_photo_error():
+    with pytest.raises(main.photo.PhotoError):
+        main.photo.shrink(b'\xff\xd8\xff' + b'not really a jpeg')
+
+
 def test_photo_order_enters_the_text_flow(api, reader):
     text, choices = say(PHOTO)
     assert text.startswith('사진에서 읽은 주문:\n2099-11-10') and '매장' in text
