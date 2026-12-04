@@ -100,6 +100,14 @@ async def answer(s, text, ctx):
             s['orderer_other'] = True
     elif step == 'orderer':
         set_orderer(s, text)
+    elif step == 'owner_choice':
+        member = pick(s, text)
+        if member:
+            set_member_orderer(s, member)
+        elif text == '다른 분 주문':
+            s['orderer_other'] = True
+        else:
+            raise OrderError('목록의 번호를 누르거나 [다른 분 주문]을 눌러 주세요.')
     elif step in ('church', 'church_choice'):
         church = pick(s, text) if step == 'church_choice' else None
         if church:
@@ -148,6 +156,60 @@ def set_orderer(s, text):
     if not person or not valid_name(person['name']) or len(person['name']) < 2 or person['rest']:
         raise OrderError('주문자 성함과 전화번호를 함께 적어 주세요. 예: 홍길동 010-1234-5678')
     s['orderer'] = {'name': person['name'], 'phone': person['phone']}
+
+
+def set_member_orderer(s, m):
+    """An orderer taken from the member list (회원명단): already checked, with the member's 중앙."""
+    s['orderer'] = {'name': clean(m.get('fullname')), 'phone': clean(m.get('phone')), 'userId': m['id'],
+                    'memberType': m.get('memberType'), 'churchId': m.get('churchId'),
+                    'churchName': m.get('churchName'), 'checked': True}
+
+
+def same_name(a, b):
+    return re.sub(r'\s', '', a or '') == re.sub(r'\s', '', b or '') != ''
+
+
+async def exact_members(ctx, name):
+    return [m for m in await ctx.members(name) if same_name(m.get('fullname'), name)]
+
+
+async def owners_of(partner, ctx):
+    """Members who own a 거래처: the registering member (userId), or the person named as
+    owner/담당자/영업담당. Several people with that name are narrowed by the 거래처's 중앙."""
+    regions = {clean(partner.get(k)) for k in ('ownerRegion', 'centerName')} - {''}
+    found = []
+    for key in ('ownerName', 'contactName', 'salesRepName'):
+        name = clean(partner.get(key))
+        if not name or any(same_name(name, m.get('fullname')) for m in found):
+            continue
+        members = await exact_members(ctx, name)
+        registered = [m for m in members if partner.get('userId') and m['id'] == partner['userId']]
+        if registered:
+            return registered
+        if len(members) > 1 and regions:
+            members = [m for m in members if m.get('churchName') in regions] or members
+        found += members
+    return found
+
+
+async def find_owners(s, ctx):
+    """Members behind the names in the order (업체, 받는분): 거래처관리 owners first, then the member list."""
+    names = []
+    for name in (s.get('company'), (s.get('recipient') or {}).get('name')):
+        name = clean(name)
+        if name and name not in names:
+            names.append(name)
+    members = {}
+    for name in names:
+        for partner in await ctx.partners(name):
+            if same_name(partner.get('name'), name):
+                for m in await owners_of(partner, ctx):
+                    members.setdefault(m['id'], m)
+    if not members:
+        for name in names:
+            for m in await exact_members(ctx, name):
+                members.setdefault(m['id'], m)
+    return list(members.values())
 
 
 def set_recipient(s, text):
@@ -205,6 +267,21 @@ async def next_question(s, ctx):
     if not s.get('store'):
         return ask(s, 'store', '어느 매장 주문인가요?', buttons(['남부', '중부', '서부']))
     o = s.get('orderer')
+    if not o and not s.get('owners_checked'):
+        # No orderer written: the order's 업체/받는분 name decides whose order it is.
+        if not s.get('company') and not (s.get('recipient') or {}).get('name'):
+            return ask(s, 'company', '받는 곳(업체·거래처) 이름을 알려 주세요. 예: 청운초등학교')
+        s['owners_checked'] = True
+        owners = await find_owners(s, ctx)
+        if len(owners) == 1:
+            set_member_orderer(s, owners[0])
+            o = s['orderer']
+        elif owners:
+            options = [{**m, 'name': f"{clean(m.get('fullname'))} {clean(m.get('churchName'))}".strip()}
+                       for m in owners[:MAX_CHOICES]]
+            listing, choices = numbered(options, lambda m: f"{m['name']} {clean(m.get('phone'))}".strip())
+            return ask(s, 'owner_choice', f"이 주문의 주문자(회원)를 골라 주세요.\n{listing}",
+                       choices + buttons(['다른 분 주문']), options)
     if not o or not (o.get('name') and o.get('phone')):
         if ctx.profile and not s.get('orderer_other') and not o:
             p = ctx.profile
@@ -216,11 +293,16 @@ async def next_question(s, ctx):
         digits = re.sub(r'\D', '', o['phone'])
         members = [m for m in await ctx.members(o['name'])
                    if re.sub(r'\D', '', m.get('phone') or '') == digits]
-        o['checked'] = True
-        if members:
-            m = members[0]
-            o.update(userId=m['id'], memberType=m.get('memberType'), churchId=m.get('churchId'),
-                     churchName=m.get('churchName'))
+        if not members:
+            # Orders go only to members in the 회원명단; never register a typed name as a new member.
+            name, phone = o['name'], o['phone']
+            s.pop('orderer', None)
+            s['orderer_other'] = True
+            return ask(s, 'orderer', f"회원명단에서 '{name} {phone}' 회원을 찾지 못했습니다.\n"
+                                     '회원명단에 있는 주문자 성함과 전화번호를 적어 주세요.')
+        m = members[0]
+        o.update(checked=True, userId=m['id'], memberType=m.get('memberType'), churchId=m.get('churchId'),
+                 churchName=m.get('churchName'))
         if not ctx.profile and not s.get('orderer_other'):
             s['save_profile'] = True
     if not o.get('churchName') or not o.get('churchId'):

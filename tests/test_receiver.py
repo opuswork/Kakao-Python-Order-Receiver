@@ -2,6 +2,7 @@ import asyncio
 import base64
 import datetime as dt
 import json
+import sys
 from unittest.mock import AsyncMock
 
 import httpx
@@ -30,8 +31,16 @@ CHURCHES = [{'id': 3, 'name': '서대문남', 'region': '서울', 'branchCode': 
             {'id': 5, 'name': '원주', 'region': '강원', 'branchCode': '5'}]
 MEMBER = {'id': 55, 'fullname': '이용식', 'phone': '010-2778-1400', 'memberType': 'GWANJANG',
           'churchId': 3, 'churchName': '서대문남'}
+# A member without a 중앙 yet: the dialog still asks for one.
+HONG = {'id': 99, 'fullname': '홍길동', 'phone': '010-1234-5678', 'memberType': 'MEMBER',
+        'churchId': None, 'churchName': ''}
+MEMBERS = [MEMBER, HONG]
 PARTNER = {'id': 7, 'name': '청운초등학교', 'contactName': '함은숙', 'phone': '010-1111-2222',
            'address': '서울 종로구 자하문로 1'}
+# A 거래처 whose 담당자 is the member 이용식.
+OWNED = {'id': 8, 'name': '소담', 'contactName': '이용식', 'centerName': '서대문남', 'source': 'ADMIN',
+         'phone': '010-5555-6666', 'address': '서울 마포구 소담로 2'}
+PARTNERS = [PARTNER, OWNED]
 
 
 @pytest.fixture(autouse=True)
@@ -52,9 +61,10 @@ def api(monkeypatch):
     backend.login.return_value = {'Authorization': 'Bearer fake'}
     backend.catalog.return_value = CATALOG
     backend.churches.return_value = CHURCHES
-    backend.members.side_effect = lambda http, headers, name: [MEMBER] if name in MEMBER['fullname'] else []
-    backend.partners.side_effect = lambda http, headers, q: [PARTNER] if q in PARTNER['name'] else []
-    backend.create.return_value = httpx.Response(201, json={'id': 9, 'userId': 55, 'orderNumber': 'SYN0123456789'})
+    backend.members.side_effect = lambda http, headers, name: [m for m in MEMBERS if name in m['fullname']]
+    backend.partners.side_effect = lambda http, headers, q: [p for p in PARTNERS if q in p['name']]
+    backend.create.side_effect = lambda http, headers, payload: httpx.Response(
+        201, json={'id': 9, 'userId': payload['userId'], 'orderNumber': 'SYN0123456789'})
     monkeypatch.setattr(main, 'Backend', lambda: backend)
     monkeypatch.setattr(main, 'client', AsyncMock)  # No TLS setup per message in tests.
     return backend
@@ -231,10 +241,44 @@ def test_asks_only_missing_fields_then_previews(api):
     text, choices = say('맞아요')
     assert choices == ['택배', '배달']
     text, choices = say('택배')
-    assert '[테스트 모드]' in text and '신규 회원' in text and '150,000원' in text
+    assert '[테스트 모드]' in text and '기존 회원' in text and '150,000원' in text
     assert choices == ['확정', '취소']
     text, _ = say(choices[0])
     assert '주문앱에는 보내지 않았습니다' in text and api.create.await_count == 0
+
+
+def test_orderer_not_in_member_list_is_refused(api):
+    say(ORDER)
+    say('중부')
+    text, _ = say('김없음 010-9999-0000')
+    assert "회원명단에서 '김없음 010-9999-0000' 회원을 찾지 못했습니다" in text
+    text, _ = say('이용식 010-2778-1400')
+    assert '함은숙' in text  # The member's own 중앙 is used, so the recipient comes next.
+
+
+def test_orderer_comes_from_the_partner_owner(api):
+    # No orderer in the order: 소담 is in 거래처관리 with 담당자 이용식, a member.
+    text, choices = say('2099-11-10, 1급진간장 1.8L 10박스, 남부, 소담, 택배')
+    assert "거래처에서 '소담'" in text and '맞아요' in choices  # No orderer question first.
+    text, choices = say('맞아요')
+    assert '주문자: 이용식 010-2778-1400' in text and '중앙: 서대문남' in text and '기존 회원' in text
+
+
+def test_member_named_in_the_order_becomes_the_orderer(api):
+    # Not a 거래처, but the 받는분 is a member.
+    text, _ = say('2099-11-10, 1급진간장 1.8L 10박스, 남부, 서대문남 회관, 받는분: 이용식 010-2778-1400, '
+                  '주소: 서울 서대문구 1, 택배')
+    assert '주문자: 이용식 010-2778-1400' in text
+
+
+def test_several_owners_are_offered(api, monkeypatch):
+    twin = {**MEMBER, 'id': 56, 'phone': '010-2778-9999', 'churchName': '원주', 'churchId': 5}
+    monkeypatch.setattr(sys.modules[__name__], 'MEMBERS', [MEMBER, twin, HONG])
+    text, choices = say('2099-11-10, 1급진간장 1.8L 10박스, 남부, 청운초등학교, 받는분: 이용식 010-1111-2222, '
+                        '주소: 서울 종로구 자하문로 1, 택배')
+    assert '주문자(회원)를 골라' in text and choices == ['1', '2', '다른 분 주문']
+    text, _ = say('2')
+    assert '주문자: 이용식 010-2778-9999' in text and '중앙: 원주' in text
 
 
 def test_wrong_answer_reasks_same_question(api):
@@ -574,15 +618,16 @@ def test_existing_member_delivery_payload(live):
     assert payload['extraNote'].startswith('카카오접수:')
 
 
-def test_new_orderer_parcel_payload(live):
+def test_member_without_church_parcel_payload(live):
     state, api = live
+    api.create.side_effect = None
     api.create.return_value = httpx.Response(201, json={'id': 10, 'userId': 99, 'orderNumber': 'SYN0000000010'})
     text, choices = complete_new_orderer()
     text, _ = say(choices[0])
     assert 'SYN0000000010' in text
     payload = api.create.call_args.args[2]
-    assert payload['userId'] == 1
-    assert payload['ordererProfile'] == {'fullname': '홍길동', 'phone': '010-1234-5678', 'churchId': 3}
+    assert payload['userId'] == 99 and 'ordererProfile' not in payload
+    assert '중앙:서대문남' in payload['notes']
     assert '택배발송일:2099-11-10' in payload['notes'] and '주문작업지역:중부(덕소)' in payload['notes']
     assert '보내는사람:홍길동 / 010-1234-5678 / 서울 종로구 자하문로 1' in payload['notes']
     assert payload['shipment']['estimatedWindow'] == '2099-11-10T09:00:00.000Z'
@@ -679,6 +724,7 @@ def test_concurrent_confirm_claims_once(live):
 ])
 def test_unconfirmed_api_response_never_reports_success(live, status, result):
     state, api = live
+    api.create.side_effect = None
     api.create.return_value = httpx.Response(status, json=result)
     _, choices = complete_new_orderer()
     text, _ = say(choices[0])
@@ -687,6 +733,7 @@ def test_unconfirmed_api_response_never_reports_success(live, status, result):
 
 def test_existing_member_response_must_match_owner(live):
     state, api = live
+    api.create.side_effect = None
     api.create.return_value = httpx.Response(201, json={'id': 9, 'userId': 77, 'orderNumber': 'SYN1'})
     say('2099-11-10, 진간장 360ml 2박스, 청운초등학교, 남부, 택배, 주문자: 이용식 010-2778-1400')
     _, choices = say('맞아요')
