@@ -81,7 +81,9 @@ def dry_run():
 def storage():
     if os.getenv('RECEIVER_DATABASE_URL'):
         return store
-    if dry_run():
+    # TEST_MEMORY_STORE=true lets real orders run without a database during testing only:
+    # drafts live in one serverless instance, so a confirm that lands elsewhere finds no draft.
+    if dry_run() or os.getenv('TEST_MEMORY_STORE', '').lower() == 'true':
         return memory
     raise ValueError('Missing persistent database')
 

@@ -108,6 +108,16 @@ def test_live_mode_requires_database(monkeypatch, api):
     assert '오류' in text and api.create.await_count == 0
 
 
+def test_test_memory_store_allows_live_mode_without_database(monkeypatch):
+    monkeypatch.setenv('DRY_RUN', 'false')
+    monkeypatch.delenv('RECEIVER_DATABASE_URL', raising=False)
+    monkeypatch.setenv('TEST_MEMORY_STORE', 'true')
+    assert main.storage() is main.memory
+    monkeypatch.delenv('TEST_MEMORY_STORE')
+    with pytest.raises(ValueError):
+        main.storage()
+
+
 def test_error_reply_names_the_cause(api):
     request = httpx.Request('GET', 'https://order.sanc.soy/api/stock-inventory')
     api.catalog.side_effect = httpx.HTTPStatusError('denied', request=request,
