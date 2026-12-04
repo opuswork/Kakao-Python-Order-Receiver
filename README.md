@@ -85,7 +85,8 @@ FastAPI / Python 3.12. 카카오톡 채널 챗봇 스킬로 들어온 간장 주
 
 1. 수신 DB에서 `schema.sql`을 실행합니다(세션·기본 주문자 테이블이 추가됨). 자동 마이그레이션은 없습니다.
 2. Vercel 환경변수: `KAKAO_SKILL_SECRET`, `SANC_API_BASE_URL=https://order.sanc.soy`,
-   `SANC_LOGIN_ID`/`SANC_LOGIN_PW`(관리자 자동화 계정), `RECEIVER_DATABASE_URL`, `DRY_RUN`.
+   `SANC_LOGIN_ID`/`SANC_LOGIN_PW`(관리자 자동화 계정), `RECEIVER_DATABASE_URL`, `DRY_RUN`
+   (테스트 기간에는 `TEST_MEMORY_STORE`도 쓸 수 있음).
    - `DRY_RUN=true`여도 상품·회원·중앙·거래처 조회에는 관리자 로그인이 필요합니다.
    - 로그인으로 받은 JWT는 `kakao_receiver_auth`에 저장해 재사용합니다. 만료 6시간 전부터
      `POST /api/auth/refresh`로 연장하고, 만료되거나 백엔드가 401을 주면 다시 로그인합니다.
